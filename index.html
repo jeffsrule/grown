@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Campus Tower Run</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: #111;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+      color: #eee;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 100vh;
+    }
+
+    #wrapper {
+      text-align: center;
+    }
+
+    canvas {
+      background: #0f172a; /* dark slate */
+      border-radius: 12px;
+      box-shadow: 0 0 30px rgba(0,0,0,0.6);
+      display: block;
+      margin: 0 auto 10px;
+    }
+
+    #info {
+      font-size: 14px;
+      color: #cbd5f5;
+    }
+  </style>
+</head>
+<body>
+  <div id="wrapper">
+    <canvas id="game" width="800" height="600"></canvas>
+    <div id="info">
+      ← → to move • ↑ to jump • Reach the boss at the top, dodge the term papers!
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+
+    const W = canvas.width;
+    const H = canvas.height;
+
+    // --- Images (swap these filenames for your actual assets) ---
+    const heroImg = new Image();
+    heroImg.src = 'hero.png';      // player character
+
+    const bossImg = new Image();
+    bossImg.src = 'boss.png';      // big character using your headshot
+
+    const paperImg = new Image();
+    paperImg.src = 'paper.png';    // enemy "term paper" sprite
+
+    const logoImg = new Image();
+    logoImg.src = 'logo.png';      // school/organization logo
+
+    // --- Game objects ---
+    const gravity = 0.6;
+    const moveSpeed = 4.0;
+    const jumpStrength = -12;
+
+    const player = {
+      x: 80,
+      y: H - 120,
+      w: 32,
+      h: 48,
+      vx: 0,
+      vy: 0,
+      onGround: false,
+      lives: 3,
+      score: 0,
+      win: false,
+      dead: false
+    };
+
+    // Simple slanted platforms: y gets higher as x increases
+    const platforms = [
+      { x: 40, y: 520, w: 720, h: 12, slope: -60 },
+      { x: 40, y: 390, w: 720, h: 12, slope: 60 },
+      { x: 40, y: 260, w: 720, h: 12, slope: -60 },
+      { x: 40, y: 130, w: 720, h: 12, slope: 0 } // top flat
+    ];
+
+    // Spawn "term paper" enemies on the top & let them roll down
+    const enemies = [];
+
+    function spawnEnemy() {
+      const dir = Math.random() < 0.5 ? 1 : -1;
+      const startPlatform = platforms[0]; // starting reference
+      enemies.push({
+        x: dir === 1 ? startPlatform.x : startPlatform.x + startPlatform.w,
+        y: 120,
+        w: 28,
+        h: 36,
+        vx: 2.3 * dir,
+        vy: 0,
+        active: true
+      });
+    }
+
+    // Spawn a few to start
+    for (let i = 0; i < 4; i++) {
+      setTimeout(spawnEnemy, i * 800);
+    }
+
+    // Controls
+    const keys = { left: false, right: false, up: false };
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowLeft' || e.key === 'a') keys.left = true;
+      if (e.key === 'ArrowRight' || e.key === 'd') keys.right = true;
+      if (e.key === 'ArrowUp' || e.key === 'w' || e.key === ' ') {
+        if (player.onGround && !player.dead && !player.win) {
+          player.vy = jumpStrength;
+          player.onGround = false;
+        }
+        keys.up = true;
+      }
+    });
+
+    window.addEventListener('keyup', (e) => {
+      if (e.key === 'ArrowLeft' || e.key === 'a') keys.left = false;
+      if (e.key === 'ArrowRight' || e.key === 'd') keys.right = false;
+      if (e.key === 'ArrowUp' || e.key === 'w' || e.key === ' ') keys.up = false;
+    });
+
+    // --- Physics & collisions ---
+    function rectsOverlap(a, b) {
+      return !(
+        a.x + a.w < b.x ||
+        a.x > b.x + b.w ||
+        a.y + a.h < b.y ||
+        a.y > b.y + b.h
+      );
+    }
+
+    function updatePlayer() {
+      if (player.dead || player.win) return;
+
+      player.vx = 0;
+      if (keys.left)  player.vx = -moveSpeed;
+      if (keys.right) player.vx =  moveSpeed;
+
+      player.vy += gravity;
+
+      player.x += player.vx;
+      player.y += player.vy;
+
+      // World bounds
+      if (player.x < 0) player.x = 0;
+      if (player.x + player.w > W) player.x = W - player.w;
+      if (player.y > H) {
+        loseLife();
+      }
+
+      player.onGround = false;
+
+      // Platform collisions (simple from top with slope approximation)
+      for (const p of platforms) {
+        // approximate slope by adjusting y depending on x
+        const t = (player.x + player.w / 2 - p.x) / p.w;
+        let platformY = p.y;
+        if (t >= 0 && t <= 1) {
+          platformY = p.y + p.slope * (t - 0.5); // linear slope
+        }
+
+        if (
+          player.vy >= 0 &&
+          player.y + player.h > platformY &&
+          player.y + player.h < platformY + 20 &&
+          player.x + player.w > p.x &&
+          player.x < p.x + p.w
+        ) {
+          player.y = platformY - player.h;
+          player.vy = 0;
+          player.onGround = true;
+        }
+      }
+
+      // Win condition: reach top-right area near boss
+      const goalRect = { x: W - 140, y: 40, w: 120, h: 90 };
+      if (rectsOverlap(player, goalRect)) {
+        player.win = true;
+      }
+    }
+
+    function loseLife() {
+      player.lives--;
+      player.dead = true;
+      if (player.lives > 0) {
+        setTimeout(() => {
+          // reset player position
+          player.x = 80;
+          player.y = H - 120;
+          player.vx = 0;
+          player.vy = 0;
+          player.dead = false;
+        }, 800);
+      }
+    }
+
+    function updateEnemies() {
+      for (const e of enemies) {
+        if (!e.active) continue;
+
+        e.vy += gravity * 0.5;
+        e.x += e.vx;
+        e.y += e.vy;
+
+        // Wrap off-screen -> respawn
+        if (e.y > H + 80 || e.x < -100 || e.x > W + 100) {
+          e.active = false;
+          setTimeout(spawnEnemy, 1200);
+          continue;
+        }
+
+        // Bounce off platforms
+        for (const p of platforms) {
+          if (
+            e.vy >= 0 &&
+            e.y + e.h > p.y - 10 &&
+            e.y + e.h < p.y + 20 &&
+            e.x + e.w > p.x &&
+            e.x < p.x + p.w
+          ) {
+            e.y = p.y - e.h;
+            e.vy = -2; // slight bounce
+            // roll sideways along platform
+            if (p.slope < 0)      e.vx = Math.abs(e.vx);
+            else if (p.slope > 0) e.vx = -Math.abs(e.vx);
+          }
+        }
+
+        // Hit player?
+        if (!player.dead && !player.win && rectsOverlap(player, e)) {
+          loseLife();
+        }
+      }
+    }
+
+    // --- Drawing helpers ---
+    function drawPlatform(p) {
+      ctx.save();
+      ctx.fillStyle = '#1e293b';
+      ctx.strokeStyle = '#64748b';
+
+      // approximate sloped platform as polygon
+      const leftY = p.y + p.slope * (-0.5);
+      const rightY = p.y + p.slope * (0.5);
+
+      ctx.beginPath();
+      ctx.moveTo(p.x, leftY);
+      ctx.lineTo(p.x + p.w, rightY);
+      ctx.lineTo(p.x + p.w, rightY + p.h);
+      ctx.lineTo(p.x, leftY + p.h);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function drawPlayer() {
+      ctx.save();
+      if (heroImg.complete && heroImg.naturalWidth) {
+        ctx.drawImage(heroImg, player.x, player.y, player.w, player.h);
+      } else {
+        ctx.fillStyle = '#22c55e';
+        ctx.fillRect(player.x, player.y, player.w, player.h);
+      }
+      ctx.restore();
+    }
+
+    function drawEnemies() {
+      ctx.save();
+      for (const e of enemies) {
+        if (!e.active) continue;
+        if (paperImg.complete && paperImg.naturalWidth) {
+          ctx.drawImage(paperImg, e.x, e.y, e.w, e.h);
+        } else {
+          ctx.fillStyle = '#eab308';
+          ctx.fillRect(e.x, e.y, e.w, e.h);
+        }
+      }
+      ctx.restore();
+    }
+
+    function drawBossAndLogo() {
+      const bossRect = { x: W - 160, y: 40, w: 80, h: 90 };
+      const logoRect = { x: 40, y: 20, w: 140, h: 80 };
+
+      // Boss (your face sprite)
+      if (bossImg.complete && bossImg.naturalWidth) {
+        ctx.drawImage(bossImg, bossRect.x, bossRect.y, bossRect.w, bossRect.h);
+      } else {
+        ctx.fillStyle = '#f97316';
+        ctx.fillRect(bossRect.x, bossRect.y, bossRect.w, bossRect.h);
+      }
+
+      // Logo
+      if (logoImg.complete && logoImg.naturalWidth) {
+        ctx.drawImage(logoImg, logoRect.x, logoRect.y, logoRect.w, logoRect.h);
+      } else {
+        ctx.strokeStyle = '#cbd5f5';
+        ctx.strokeRect(logoRect.x, logoRect.y, logoRect.w, logoRect.h);
+        ctx.fillStyle = '#cbd5f5';
+        ctx.fillText('LOGO', logoRect.x + 40, logoRect.y + 45);
+      }
+    }
+
+    function drawHUD() {
+      ctx.fillStyle = '#e5e7eb';
+      ctx.font = '16px system-ui';
+      ctx.fillText(`Lives: ${player.lives}`, 20, H - 20);
+
+      if (player.win) {
+        ctx.font = '28px system-ui';
+        ctx.fillStyle = '#22c55e';
+        ctx.fillText('You reached the top! Press R to play again.', 130, H / 2);
+      } else if (player.lives <= 0) {
+        ctx.font = '28px system-ui';
+        ctx.fillStyle = '#f97316';
+        ctx.fillText('Out of lives! Press R to restart.', 170, H / 2);
+      }
+    }
+
+    // Restart controls
+    window.addEventListener('keydown', (e) => {
+      if (e.key.toLowerCase() === 'r' && player.lives <= 0) {
+        // reset full game
+        player.lives = 3;
+        player.win = false;
+        player.dead = false;
+        player.x = 80;
+        player.y = H - 120;
+        player.vx = 0;
+        player.vy = 0;
+        enemies.length = 0;
+        for (let i = 0; i < 4; i++) {
+          setTimeout(spawnEnemy, i * 800);
+        }
+      }
+      if (e.key.toLowerCase() === 'r' && player.win) {
+        // restart after win
+        player.win = false;
+        player.lives = 3;
+        player.dead = false;
+        player.x = 80;
+        player.y = H - 120;
+        player.vx = 0;
+        player.vy = 0;
+        enemies.length = 0;
+        for (let i = 0; i < 4; i++) {
+          setTimeout(spawnEnemy, i * 800);
+        }
+      }
+    });
+
+    // --- Main loop ---
+    function loop() {
+      // update
+      updatePlayer();
+      updateEnemies();
+
+      // draw
+      ctx.clearRect(0, 0, W, H);
+
+      // background grid
+      ctx.save();
+      ctx.strokeStyle = '#020617';
+      ctx.lineWidth = 1;
+      for (let x = 0; x < W; x += 40) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, H);
+        ctx.stroke();
+      }
+      for (let y = 0; y < H; y += 40) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(W, y);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // platforms, characters, HUD
+      platforms.forEach(drawPlatform);
+      drawBossAndLogo();
+      drawEnemies();
+      drawPlayer();
+      drawHUD();
+
+      requestAnimationFrame(loop);
+    }
+
+    loop();
+  </script>
+</body>
+</html>
